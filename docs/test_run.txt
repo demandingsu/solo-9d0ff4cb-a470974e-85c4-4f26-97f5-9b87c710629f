@@ -1,3 +1,21 @@
+test_cut_marks_holes_and_keeps_grid (test_engine.TestCutBasics.test_cut_marks_holes_and_keeps_grid) ... ok
+test_reject_bad_rect (test_engine.TestCutBasics.test_reject_bad_rect) ... ok
+test_reject_cut_everything (test_engine.TestCutBasics.test_reject_cut_everything) ... ok
+test_reject_cut_into_hidden_stamp (test_engine.TestCutBasics.test_reject_cut_into_hidden_stamp)
+藏印：印记被折进叠层底部/背面，裁到它仍整刀退回。 ... ok
+test_reject_disconnected_remainder (test_engine.TestCutBasics.test_reject_disconnected_remainder) ... ok
+test_reject_empty_frame (test_engine.TestCutBasics.test_reject_empty_frame) ... ok
+test_undo_cut_requires_cut (test_engine.TestCutBasics.test_undo_cut_requires_cut) ... ok
+test_random_folds_cuts_undos (test_engine.TestCutRandomProperties.test_random_folds_cuts_undos)
+随机折/盖/裁/退混合操作后的性质：不变量、LIFO 撤刀、全退恢复。 ... ok
+test_cuts_undone_lifo (test_engine.TestCutWithFoldsAndStamps.test_cuts_undone_lifo) ... ok
+test_hole_survives_unfold (test_engine.TestCutWithFoldsAndStamps.test_hole_survives_unfold)
+退折后缺口还在：裁 → 折 → 逐道退折，缺口始终标出。 ... ok
+test_refold_after_cut_and_stamp_on_remaining (test_engine.TestCutWithFoldsAndStamps.test_refold_after_cut_and_stamp_on_remaining) ... /usr/lib/python3.11/unittest/case.py:678: DeprecationWarning: It is deprecated to return a value that is not None from a test case (<bound method TestCutWithFoldsAndStamps.test_refold_after_cut_and_stamp_on_remaining of <test_engine.TestCutWithFoldsAndStamps testMethod=test_refold_after_cut_and_stamp_on_remaining>>)
+  return self.run(*args, **kwds)
+ok
+test_stamp_on_hole_rejected (test_engine.TestCutWithFoldsAndStamps.test_stamp_on_hole_rejected) ... ok
+test_undo_last_cut_keeps_later_ops (test_engine.TestCutWithFoldsAndStamps.test_undo_last_cut_keeps_later_ops) ... ok
 test_full_demo_trace_and_final_mark (test_engine.TestDemoScenario.test_full_demo_trace_and_final_mark) ... ok
 test_default_and_bounds (test_engine.TestInitialState.test_default_and_bounds) ... ok
 test_invariants_initial (test_engine.TestInitialState.test_invariants_initial) ... ok
@@ -16,6 +34,6 @@ test_bottom_larger_side (test_engine.TestUnequalFoldOverhang.test_bottom_larger_
 test_depths_and_identities (test_engine.TestUnequalFoldOverhang.test_depths_and_identities) ... ok
 
 ----------------------------------------------------------------------
-Ran 15 tests in 0.291s
+Ran 28 tests in 0.431s
 
 OK

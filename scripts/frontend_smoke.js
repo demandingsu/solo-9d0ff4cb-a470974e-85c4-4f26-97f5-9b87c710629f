@@ -1,5 +1,6 @@
 /* 前端冒烟测试：用 jsdom 加载真实 index.html + app.js，
- * 对正在运行的 Flask 服务模拟「选缝 → 折叠 → 盖印 → 退折 → 切反面 → 一键演示」。
+ * 对正在运行的 Flask 服务模拟「选缝 → 折叠 → 盖印 → 退折 → 切反面 →
+ * 框选裁切（藏印拒裁/合法裁/裁后换折法/撤刀）→ 一键演示」。
  *
  * 运行（需先 npm install jsdom，或指定 NODE_PATH）：
  *   NODE_PATH=/tmp/jsdomtest/node_modules node scripts/frontend_smoke.js
@@ -127,7 +128,77 @@ async function waitFor(fn, timeout = 8000, label) {
   await sleep(150);
   check("正面视图无该反面箭头", svg.querySelectorAll('path[fill="#d43d2a"]').length === 0);
 
-  // 7) 一键演示按钮（真实异步序列 + 自动切反面）
+  // 7) 框选裁切：进入裁切模式
+  click(doc.querySelector('.tab[data-view="stack"]'));
+  await sleep(120);
+  click(doc.getElementById("btnCutMode"));
+  await sleep(120);
+  check("裁切模式下不渲染格缝热区", svg.querySelectorAll(".seam-hit").length === 0);
+  check("裁切模式按钮高亮", doc.getElementById("btnCutMode").classList.contains("is-active"));
+  check("撤刀按钮初始禁用", doc.getElementById("btnUndoCut").disabled === true);
+
+  // 8) 会伤到藏印的裁切：印记在 (c1,r2)，框 (1,2)-(2,3) 必须整刀退回
+  click(cell(1, 2));
+  await sleep(80);
+  check("第一角后画出起点标记", !!svg.querySelector(".cut-anchor"));
+  click(cell(2, 3));
+  await waitFor(() => !doc.getElementById("cutBar").hidden, 2000, "cut bar shown");
+  check("框选后出现下刀确认条", !doc.getElementById("cutBar").hidden);
+  check("确认条标注框选范围", doc.getElementById("cutBarTitle").textContent.includes("列 2~3"),
+        doc.getElementById("cutBarTitle").textContent);
+  click(doc.getElementById("btnCutConfirm"));
+  await waitFor(() => doc.getElementById("logList").textContent.includes("裁切整刀退回"), 4000, "cut rejected");
+  check("裁到藏印整刀退回并说明原因",
+        doc.getElementById("logList").textContent.includes("带印记的原纸格"));
+  check("拒裁后裁切计数仍为 0", doc.getElementById("cutCount").textContent === "0");
+  check("拒裁后框选保留可调整", !doc.getElementById("cutBar").hidden);
+  click(doc.getElementById("btnCutCancel"));
+  await sleep(80);
+  check("取消框选后确认条隐藏", doc.getElementById("cutBar").hidden === true);
+
+  // 9) 合法裁切：框 (0,0)-(1,0)，裁透 2 格
+  click(cell(0, 0));
+  await sleep(60);
+  click(cell(1, 0));
+  await waitFor(() => !doc.getElementById("cutBar").hidden, 2000, "cut bar 2");
+  click(doc.getElementById("btnCutConfirm"));
+  await waitFor(() => doc.getElementById("cutCount").textContent === "1", 4000, "cut done");
+  check("裁切后叠放图标出 2 格缺口", svg.querySelectorAll(".cut-hole").length === 2,
+        String(svg.querySelectorAll(".cut-hole").length));
+  check("余纸 14 格", doc.getElementById("remainCells").textContent === "14");
+  check("撤刀按钮变为可用", doc.getElementById("btnUndoCut").disabled === false);
+  check("裁切记录入列表", doc.getElementById("cutList").textContent.includes("第 1 刀"));
+
+  // 10) 展开正面同样标出缺口
+  click(doc.querySelector('.tab[data-view="front"]'));
+  await sleep(150);
+  check("展开正面标出 2 格缺口", svg.querySelectorAll(".cut-hole").length === 2);
+  click(doc.querySelector('.tab[data-view="stack"]'));
+  await sleep(120);
+
+  // 11) 裁后换折法：退出裁切模式，横缝 k=2 上侧向下。
+  // 被裁的上排行翻下后与未裁行合并：缺口层夹在有纸格中（角标提示），坐标照旧。
+  click(doc.getElementById("btnCutMode"));
+  await sleep(80);
+  click(seam("h", 2));
+  await waitFor(() => !doc.getElementById("foldBar").hidden, 2000, "fold bar after cut");
+  click(doc.getElementById("foldChoiceA"));
+  await waitFor(() => svg.getAttribute("viewBox") === "0 0 224 112", 4000, "fold after cut");
+  check("裁后换折法成功（板 4×2）", svg.getAttribute("viewBox") === "0 0 224 112");
+  check("折后被裁层随层移动（2 格带夹层角标）", svg.querySelectorAll(".cut-buried").length === 2,
+        String(svg.querySelectorAll(".cut-buried").length));
+
+  // 12) 单独撤回末刀：裁后折痕保留
+  click(doc.getElementById("btnUndoCut"));
+  await waitFor(() => doc.getElementById("cutCount").textContent === "0", 4000, "undo cut");
+  check("撤刀后缺口消失", svg.querySelectorAll(".cut-hole").length === 0);
+  check("撤刀后余纸 16 格", doc.getElementById("remainCells").textContent === "16");
+  check("撤刀后裁后折痕保留（可退折）", doc.getElementById("btnUndo").disabled === false);
+  click(doc.getElementById("btnUnfoldAll"));
+  await waitFor(() => svg.getAttribute("viewBox") === "0 0 224 224", 4000, "unfold all");
+  check("全部展开回 4×4", svg.getAttribute("viewBox") === "0 0 224 224");
+
+  // 13) 一键演示按钮（真实异步序列 + 自动切反面）
   click(doc.getElementById("btnDemo"));
   await waitFor(() => doc.getElementById("logList").textContent.includes("核对结果"), 15000, "demo done");
   check("一键演示跑完并输出核对结果",

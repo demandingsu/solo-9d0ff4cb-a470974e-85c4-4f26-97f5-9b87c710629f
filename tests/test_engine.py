@@ -288,5 +288,263 @@ class TestRandomFoldProperties(unittest.TestCase):
             s.undo(0)
 
 
+class TestCutBasics(unittest.TestCase):
+    """框选裁切：缺口、坐标照旧、四类整刀退回。"""
+
+    def test_cut_marks_holes_and_keeps_grid(self):
+        s = PaperSession(4, 4)
+        rec = s.cut(0, 0, 1, 0)  # 板第 1 行第 1~2 列
+        self.assertEqual(rec.seq, 1)
+        self.assertEqual(rec.cells, [(0, 0), (1, 0)])
+        s.assert_invariants()
+        p = s.payload()
+        # 网格坐标照旧：板仍是 4×4，缺口留在原坐标
+        self.assertEqual((p["board"]["w"], p["board"]["h"]), (4, 4))
+        by_xy = {(c["x"], c["y"]): c for c in p["board"]["cells"]}
+        self.assertTrue(by_xy[(0, 0)]["gone"])
+        self.assertTrue(by_xy[(1, 0)]["gone"])
+        self.assertEqual(by_xy[(0, 0)]["depth"], 0)
+        self.assertIsNone(by_xy[(0, 0)]["top"])
+        self.assertFalse(by_xy[(2, 0)]["gone"])
+        self.assertEqual(by_xy[(2, 0)]["depth"], 1)
+        # 展开正/反面同一坐标标出缺口
+        for view in ("front", "back"):
+            cells = {(c["c"], c["r"]): c for c in p["unfolded"][view]["cells"]}
+            self.assertTrue(cells[(0, 0)]["cut"])
+            self.assertTrue(cells[(1, 0)]["cut"])
+            self.assertFalse(cells[(2, 0)]["cut"])
+        self.assertEqual(p["cut_count"], 1)
+        self.assertEqual(p["cut_cells"], 2)
+        self.assertEqual(p["remaining_cells"], 14)
+        self.assertTrue(p["can_undo_cut"])
+
+    def test_reject_empty_frame(self):
+        s = PaperSession(4, 4)
+        s.cut(0, 0, 1, 0)
+        with self.assertRaises(PaperError) as ctx:
+            s.cut(0, 0, 1, 0)  # 同一范围已裁走，框内没纸
+        self.assertIn("框内没有纸", str(ctx.exception))
+        self.assertEqual(s.payload()["cut_cells"], 2)  # 状态原样
+
+    def test_reject_cut_into_hidden_stamp(self):
+        """藏印：印记被折进叠层底部/背面，裁到它仍整刀退回。"""
+        s = PaperSession(4, 4)
+        s.stamp(0, 0, 0, -1)          # 平铺时盖在 (c0,r0) 正面
+        s.fold("h", 2, "top")          # 该格被折到板 (0,1) 栈底、正面朝下藏起来
+        p = s.payload()
+        cell = next(c for c in p["board"]["cells"] if c["x"] == 0 and c["y"] == 1)
+        self.assertEqual(cell["depth"], 2)
+        self.assertEqual(cell["arrows"], [])  # 面上看不见印（藏印）
+        with self.assertRaises(PaperError) as ctx:
+            s.cut(0, 1, 1, 1)          # 框住板 (0,1)-(1,1)，会伤到藏印
+        msg = str(ctx.exception)
+        self.assertIn("印记", msg)
+        self.assertIn("第 1 行第 1 列", msg)
+        # 整刀退回：纸面与折痕保持原样
+        p2 = s.payload()
+        self.assertEqual(p2["cut_count"], 0)
+        self.assertEqual(p2["mark_count"], 1)
+        self.assertEqual((len(s.board), len(s.board[0])), (2, 4))
+        self.assertEqual(len(s.history), 1)
+        s.assert_invariants()
+
+    def test_reject_cut_everything(self):
+        s = PaperSession(1, 1)
+        with self.assertRaises(PaperError) as ctx:
+            s.cut(0, 0, 0, 0)
+        self.assertIn("裁光", str(ctx.exception))
+        s2 = PaperSession(1, 2)
+        with self.assertRaises(PaperError):
+            s2.cut(0, 0, 1, 0)
+        self.assertEqual(s2.payload()["cut_count"], 0)
+
+    def test_reject_disconnected_remainder(self):
+        s = PaperSession(4, 4)
+        with self.assertRaises(PaperError) as ctx:
+            s.cut(0, 1, 3, 1)  # 裁掉整行，余纸上下分片
+        self.assertIn("连成一片", str(ctx.exception))
+        self.assertEqual(s.payload()["cut_count"], 0)
+        s.assert_invariants()
+
+    def test_reject_bad_rect(self):
+        s = PaperSession(4, 4)
+        for bad in [(-1, 0, 0, 0), (0, 0, 4, 0), (0, 0, 0, 4), (2, 0, 1, 0), (0, 2, 0, 1)]:
+            with self.assertRaises(PaperError):
+                s.cut(*bad)
+        with self.assertRaises(PaperError):
+            s.cut(0, 0, 0.5, 1)  # 边必须落在格缝上（整格）
+        self.assertEqual(s.payload()["cut_count"], 0)
+
+    def test_undo_cut_requires_cut(self):
+        s = PaperSession(4, 4)
+        with self.assertRaises(PaperError):
+            s.undo_cut()
+
+
+class TestCutWithFoldsAndStamps(unittest.TestCase):
+    """裁后换折法、盖印按剩余纸层、退折后缺口还在、单独撤回末刀。"""
+
+    def _session_with_cut(self):
+        """4×4 → 横折 k=2 上半向下（板 4×2）→ 裁板 (0,0)-(1,0) 两格（4 层）。"""
+        s = PaperSession(4, 4)
+        s.fold("h", 2, "top")
+        rec = s.cut(0, 0, 1, 0)
+        return s, rec
+
+    def test_refold_after_cut_and_stamp_on_remaining(self):
+        s, rec = self._session_with_cut()
+        self.assertEqual(rec.cells, [(0, 1), (0, 2), (1, 1), (1, 2)])
+        s.assert_invariants()
+        # 裁后换折法：竖缝 k=2 左侧向右
+        s.fold("v", 2, "left")
+        s.assert_invariants()
+        p = s.payload()
+        self.assertEqual((p["board"]["w"], p["board"]["h"]), (2, 2))
+        by_xy = {(c["x"], c["y"]): c for c in p["board"]["cells"]}
+        # 上排两格：2 层现存 + 2 层已裁（被翻过来的缺口层压在上方）
+        self.assertEqual(by_xy[(0, 0)]["depth"], 2)
+        self.assertEqual(by_xy[(0, 0)]["cut_depth"], 2)
+        self.assertEqual(by_xy[(1, 0)]["depth"], 2)
+        self.assertEqual(by_xy[(0, 1)]["depth"], 4)
+        self.assertEqual(by_xy[(1, 1)]["depth"], 4)
+        # 盖印按剩余纸层：最上层现存纸是原纸 (c2,r1) 的反面
+        info = s.stamp(0, 0, 0, -1)
+        self.assertEqual(info["paper_cell"], {"c": 2, "r": 1})
+        self.assertEqual(info["face"], "B")
+        self.assertEqual(info["depth"], 2)
+        s.assert_invariants()
+        return s
+
+    def test_undo_last_cut_keeps_later_ops(self):
+        s = self.test_refold_after_cut_and_stamp_on_remaining()
+        # 单独撤回末刀：裁后做过的竖折与盖印都保留
+        rec = s.undo_cut()
+        self.assertEqual(rec.seq, 1)
+        s.assert_invariants()
+        p = s.payload()
+        self.assertEqual(p["cut_count"], 0)
+        self.assertFalse(p["can_undo_cut"])
+        self.assertEqual(p["fold_count"], 2)          # 两道折仍在
+        self.assertEqual(p["mark_count"], 1)          # 裁后盖的印仍在
+        by_xy = {(c["x"], c["y"]): c for c in p["board"]["cells"]}
+        self.assertTrue(all(not c["gone"] for c in by_xy.values()))
+        self.assertEqual(by_xy[(0, 0)]["depth"], 4)   # 裁走的层回来了
+        # 退折两步回到平铺，印记与纸层完整
+        s.undo_all()
+        s.assert_invariants()
+        p = s.payload()
+        self.assertEqual((p["board"]["w"], p["board"]["h"]), (4, 4))
+        self.assertEqual(p["remaining_cells"], 16)
+        self.assertEqual(p["mark_count"], 1)
+
+    def test_hole_survives_unfold(self):
+        """退折后缺口还在：裁 → 折 → 逐道退折，缺口始终标出。"""
+        s = PaperSession(4, 4)
+        s.cut(0, 0, 0, 0)
+        s.fold("h", 2, "top")
+        s.fold("v", 2, "left")
+        s.assert_invariants()
+        self.assertEqual(s.undo_all(), 2)
+        s.assert_invariants()
+        p = s.payload()
+        self.assertEqual((p["board"]["w"], p["board"]["h"]), (4, 4))
+        by_xy = {(c["x"], c["y"]): c for c in p["board"]["cells"]}
+        self.assertTrue(by_xy[(0, 0)]["gone"])
+        front = {(c["c"], c["r"]): c for c in p["unfolded"]["front"]["cells"]}
+        back = {(c["c"], c["r"]): c for c in p["unfolded"]["back"]["cells"]}
+        self.assertTrue(front[(0, 0)]["cut"])
+        self.assertTrue(back[(0, 0)]["cut"])
+        self.assertEqual(p["remaining_cells"], 15)
+
+    def test_cuts_undone_lifo(self):
+        s = PaperSession(4, 4)
+        s.cut(0, 0, 0, 0)
+        s.cut(3, 3, 3, 3)
+        self.assertEqual(s.payload()["cut_cells"], 2)
+        rec = s.undo_cut()  # 只能撤回末刀（第 2 刀）
+        self.assertEqual(rec.seq, 2)
+        p = s.payload()
+        self.assertEqual(p["cut_cells"], 1)
+        front = {(c["c"], c["r"]): c for c in p["unfolded"]["front"]["cells"]}
+        self.assertTrue(front[(0, 0)]["cut"])
+        self.assertFalse(front[(3, 3)]["cut"])
+        s.undo_cut()
+        self.assertEqual(s.payload()["cut_cells"], 0)
+        with self.assertRaises(PaperError):
+            s.undo_cut()
+
+    def test_stamp_on_hole_rejected(self):
+        s = PaperSession(4, 4)
+        s.cut(0, 0, 0, 0)
+        with self.assertRaises(PaperError) as ctx:
+            s.stamp(0, 0, 0, -1)
+        self.assertIn("裁走", str(ctx.exception))
+        # 旁边的格仍可盖
+        info = s.stamp(1, 0, 0, -1)
+        self.assertEqual(info["paper_cell"], {"c": 1, "r": 0})
+
+
+class TestCutRandomProperties(unittest.TestCase):
+    def test_random_folds_cuts_undos(self):
+        """随机折/盖/裁/退混合操作后的性质：不变量、LIFO 撤刀、全退恢复。"""
+        rng = random.Random(20261203)
+        for _trial in range(40):
+            rows = rng.randint(2, 6)
+            cols = rng.randint(2, 6)
+            s = PaperSession(rows, cols)
+            marks = 0
+            for _ in range(rng.randint(2, 10)):
+                op = rng.random()
+                H, W = len(s.board), len(s.board[0])
+                if op < 0.45:
+                    choices = []
+                    if H >= 2:
+                        for k in range(1, H):
+                            choices += [("h", k, "top"), ("h", k, "bottom")]
+                    if W >= 2:
+                        for k in range(1, W):
+                            choices += [("v", k, "left"), ("v", k, "right")]
+                    if choices:
+                        s.fold(*rng.choice(choices))
+                elif op < 0.65:
+                    x = rng.randrange(W)
+                    y = rng.randrange(H)
+                    try:
+                        s.stamp(x, y, 0, -1)
+                        marks += 1
+                    except PaperError:
+                        pass  # 盖到缺口是合法拒绝
+                elif op < 0.85:
+                    x0 = rng.randrange(W)
+                    y0 = rng.randrange(H)
+                    x1 = min(W - 1, x0 + rng.randrange(2))
+                    y1 = min(H - 1, y0 + rng.randrange(2))
+                    try:
+                        s.cut(x0, y0, x1, y1)
+                    except PaperError:
+                        pass  # 四类整刀退回都是合法拒绝
+                else:
+                    if s.cuts and rng.random() < 0.5:
+                        s.undo_cut()
+                    elif s.history:
+                        s.undo(1)
+                s.assert_invariants()
+                self.assertEqual(s.mark_count(), marks)
+            # 逐刀撤完 → 无缺口；逐道退完 → 平铺；印记全保留
+            while s.cuts:
+                s.undo_cut()
+                s.assert_invariants()
+            self.assertEqual(s.payload()["cut_cells"], 0)
+            s.undo_all()
+            s.assert_invariants()
+            self.assertEqual((len(s.board), len(s.board[0])), (rows, cols))
+            self.assertEqual(s.mark_count(), marks)
+            for r in range(rows):
+                for c in range(cols):
+                    st = s.board[r][c]
+                    self.assertEqual(len(st), 1)
+                    self.assertEqual((st[0].oc, st[0].orow, st[0].face), (c, r, "F"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -53,6 +53,17 @@
         </div>
       </div>
 
+      <div class="cut-bar" id="cutBar" hidden>
+        <div class="cut-bar-text">
+          <strong id="cutBarTitle">已框选裁切范围</strong>
+          <span id="cutBarDesc"></span>
+        </div>
+        <div class="cut-bar-actions">
+          <button id="btnCutConfirm" class="btn btn-cut" type="button">✂ 下刀裁切</button>
+          <button id="btnCutCancel" class="btn ghost" type="button">取消框选</button>
+        </div>
+      </div>
+
       <div class="board-desk">
         <div class="board-scroll" id="boardScroll">
           <svg id="boardSvg" xmlns="http://www.w3.org/2000/svg" role="img"
@@ -117,6 +128,24 @@
       </section>
 
       <section class="card">
+        <h2>试裁 / 撤刀 <span class="card-hint">沿格缝框选</span></h2>
+        <p class="tip">点「✂ 框选裁切」后在叠放图上<b>拖框</b>（或先后点两个对角格）
+        框一个沿格缝的矩形，下刀即<b>裁透框内每层纸</b>。框内没纸、裁到任一面有印的原纸格、
+        裁光、或展开余纸不能靠格边连成一片，都会<b>整刀退回</b>并说明原因。</p>
+        <div class="btn-row">
+          <button id="btnCutMode" class="btn btn-cut" type="button">✂ 框选裁切</button>
+          <button id="btnUndoCut" class="btn btn-undo" type="button" disabled>↩ 撤回末刀</button>
+        </div>
+        <div class="cut-count-row">
+          <span class="cut-count" id="cutCount">0</span>
+          <span>刀已裁 · 余纸 <b id="remainCells">16</b> 格</span>
+        </div>
+        <ol class="cut-list" id="cutList">
+          <li class="empty">还没有裁切。框选下刀后，缺口会标在叠放图与展开正反面。</li>
+        </ol>
+      </section>
+
+      <section class="card">
         <h2>印记与图例</h2>
         <div class="mark-row">
           <span class="mark-count" id="markCount">0</span><span>枚箭头已盖在原纸</span>
@@ -125,8 +154,10 @@
         <ul class="legend">
           <li><span class="swatch swatch-front"></span>正面朝上的原纸格（米白）</li>
           <li><span class="swatch swatch-back"></span>反面朝上的原纸格（淡蓝）</li>
+          <li><span class="swatch swatch-hole"></span>缺口（该格纸层已被裁走）</li>
+          <li><span class="swatch swatch-buried"></span>叠层中夹有被裁走的层（角标）</li>
           <li><span class="legend-arrow">▲</span>盖印箭头（随原纸翻转）</li>
-          <li><span class="legend-badge">×n</span>该叠放格共有 n 层</li>
+          <li><span class="legend-badge">×n</span>该叠放格共有 n 层现存纸</li>
           <li><span class="legend-seam"></span>可点击的横 / 竖格缝</li>
         </ul>
       </section>

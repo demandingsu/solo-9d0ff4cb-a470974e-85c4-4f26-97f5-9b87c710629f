@@ -71,5 +71,26 @@ async function waitFor(fn, timeout = 8000) {
   await sleep(150);
   save("snapshot-5-unfolded-front.svg");
 
+  // 裁切：框选 (0,0)-(1,0) → 下刀 → 叠放缺口 → 展开正面缺口
+  click(doc.querySelector('.tab[data-view="stack"]'));
+  await sleep(120);
+  click(doc.getElementById("btnCutMode"));
+  await sleep(80);
+  click(cell(0, 0));
+  await sleep(60);
+  click(cell(1, 0));
+  await waitFor(() => !doc.getElementById("cutBar").hidden);
+  await sleep(80);
+  save("snapshot-6-cut-frame.svg");
+
+  click(doc.getElementById("btnCutConfirm"));
+  await waitFor(() => doc.getElementById("cutCount").textContent === "1");
+  await sleep(120);
+  save("snapshot-7-cut-holes-stack.svg");
+
+  click(doc.querySelector('.tab[data-view="front"]'));
+  await sleep(150);
+  save("snapshot-8-cut-holes-front.svg");
+
   dom.window.close();
 })().catch((e) => { console.error(e); process.exit(1); });

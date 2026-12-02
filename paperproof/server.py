@@ -212,6 +212,62 @@ def create_app() -> Flask:
         removed = session.clear_marks()
         return jsonify({"ok": True, "sid": sid, "state": session.payload(), "removed": removed})
 
+    @app.post("/api/cut")
+    def cut():
+        """沿格缝矩形框试裁：{sid, x0, y0, x1, y1}（板坐标闭区间）。
+
+        校验不过（框内没纸/伤印/裁光/余纸不连通）时整刀退回，
+        返回 400 与中文原因，纸面与折痕保持原样。
+        """
+        data = _body()
+        sid, session, err = _require_session(data)
+        if err is not None:
+            return err
+        assert session is not None
+        try:
+            raw = [data.get("x0"), data.get("y0"), data.get("x1"), data.get("y1")]
+            if not all(isinstance(v, int) and not isinstance(v, bool) for v in raw):
+                raise PaperError("裁切框坐标必须是整数（边落在格缝上，框住整格）")
+            record = session.cut(*raw)
+            session.assert_invariants()
+        except (PaperError, TypeError, ValueError) as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify(
+            {
+                "ok": True,
+                "sid": sid,
+                "state": session.payload(),
+                "cut": {
+                    "seq": record.seq,
+                    "rect": [record.x0, record.y0, record.x1, record.y1],
+                    "cells": [[c, r] for c, r in record.cells],
+                    "label": record.label,
+                },
+            }
+        )
+
+    @app.post("/api/undo-cut")
+    def undo_cut():
+        """单独撤回末刀；裁后做过的翻折、退折和盖印都保留。"""
+        data = _body()
+        sid, session, err = _require_session(data)
+        if err is not None:
+            return err
+        assert session is not None
+        try:
+            record = session.undo_cut()
+            session.assert_invariants()
+        except PaperError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify(
+            {
+                "ok": True,
+                "sid": sid,
+                "state": session.payload(),
+                "undone_cut": {"seq": record.seq, "label": record.label},
+            }
+        )
+
     @app.post("/api/demo")
     def demo():
         """在服务端跑完整多层盖印+逐步展开剧本，返回每一步轨迹与最终状态。"""

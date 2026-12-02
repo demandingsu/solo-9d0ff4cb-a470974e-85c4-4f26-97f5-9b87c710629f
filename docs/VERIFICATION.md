@@ -2,155 +2,155 @@
 
 日期：2026-12-02　环境：Debian 12 容器（Python 3.11，Node 22；本机无 Docker CLI/守护进程）
 
+本轮新增：**框选试裁**（沿格缝矩形、裁透框内每层纸、四类整刀退回、缺口三视图标注、
+裁后换折法/盖印按剩余纸层、单独撤回末刀）。原有翻折/盖印/退折能力全部回归通过。
+
 ## 1. 核对范围
 
 - 核心几何引擎 `paperproof/engine.py`（纯标准库）：折叠反射、层栈倒序、
-  面别翻转、方向换算、永久印记、快照退折、不变量。
-- Flask 服务 `paperproof/server.py`：会话、JSON API、页面、`/api/demo`。
+  面别翻转、方向换算、永久印记、快照退折、**裁切记录栈与 cut_map 派生、
+  四类裁切校验（没纸/伤印/裁光/不连通）、LIFO 撤刀**、不变量。
+- Flask 服务 `paperproof/server.py`：会话、JSON API、页面、`/api/demo`、
+  **`/api/cut`、`/api/undo-cut`**。
 - 前端 `paperproof/static/js/app.js` + `styles.css` + `templates/index.html`：
-  SVG 网格、格缝选缝、八方向盖印、三视图、退折、一键演示、响应式。
-- 部署：`Dockerfile`、`docker-compose.yml`、`requirements.txt`。
+  SVG 网格、格缝选缝、八方向盖印、三视图、退折、一键演示、
+  **裁切模式（拖框/两角点选、确认条、缺口与夹层角标渲染、裁切列表、撤刀）**。
+- 部署：`Dockerfile`、`docker-compose.yml`、`requirements.txt`（本轮未改动）。
 
-## 2. 自动化测试结果（全部通过）
+## 2. 裁切功能设计要点
 
-### 2.1 引擎单元测试：15/15 OK
+- **裁切不删层**：`PaperSession.cuts` 是 CutRecord 栈，每刀记录被裁走的原纸格
+  集合；层是否"已裁走"随时由 `cut_map()` 派生。因此：
+  - 退折（恢复几何快照）后缺口仍在——快照不含裁切状态，裁切状态独立于板；
+  - 撤回末刀 = 弹出末刀记录，被裁层立刻"回到"当前折叠位置，
+    裁后做过的翻折、退折、盖印全部保留；
+  - 网格坐标与板结构永不被裁切改变（坐标照旧）。
+- **先校验后改动**：四类退回（框内没纸 → 裁到任一面有印的原纸格（含藏在叠层
+  底部/背面的印）→ 裁光 → 展开余纸 4-邻接不连通）全部在改动前判定，
+  拒绝时抛出中文原因，纸面与折痕必然保持原样。
+- 盖印/换折法按剩余纸层处理：盖印落在栈内最上层**现存**纸；被裁层随折叠
+  一起变换位置（叠放图上以「缺口格」或「夹层角标」标出）。
+
+## 3. 自动化测试结果（全部通过）
+
+### 3.1 引擎单元测试：28/28 OK
 
 命令：`PYTHONPATH=/workspace python3 -m unittest discover -s tests -p 'test_*.py' -v`
-完整输出：[`test_run.txt`](test_run.txt)。覆盖：
+完整输出：[`test_run.txt`](test_run.txt)。在上一轮 15 项（折叠/盖印/退折/随机性质）
+基础上新增 13 项裁切测试：
 
-- 初始 4×4 / 1×1 / 16×16 与越界校验；
-- 手算 2×2 横折（上半向下）：合并栈自底向上为
-  `[原(r=1) F(+1,+1), 原(r=0) B(+1,-1)]`，栈顶身份/面/符号逐一断言；
-- 同一例中「板上 ↑ 盖在 r=0 反面」换算为材料方向 `(0,+1)`（朝原纸下边），
-  反面归正视图渲染为朝下；退折后板恢复、印记保留；
-- 2×1 竖折镜像：板上 ← 盖在 c=0 反面（mx=-1）→ 材料方向 `(+1,0)`，
-  反面归正后渲染为 `(-1,0)`；
-- 不等长折法外伸：4 行 k=3 折上侧 3 行 → 新板 3 行、深度 `[2,1,1]`，
-  落点身份断言；k=1 折下侧 3 行 → 深度 `[1,1,2]`；
-- 演示剧本 6 帧轨迹、双折后 2×2 每格 4 层、盖印定位、两步退折后 4×4
-  全部层恢复 `F/(+1,+1)` 而印记仍在；
-- **60 组随机折法 + 随机盖印**（固定种子 20261202，尺寸 1–10、1–12 道折）：
-  每步 `assert_invariants`（总层数=格数、每个原始格恰好出现一次、栈非空、
-  符号合法），全部退折后板逐格恢复初始身份/面/符号，印记键与数量不变；
-- 「退一道后换折法」：历史序号续接正确、新板尺寸正确、印记保留、全退恢复；
-- 非法缝位 / 非法方向 / 越界格 / 空退折均返回 `PaperError`。
+- 缺口三视图标注与坐标照旧：裁后板尺寸不变、缺口格 `gone/depth=0/top=null`、
+  展开正反面同坐标 `cut=true`、`cut_cells/remaining_cells` 计数正确；
+- 四类整刀退回逐一断言中文原因且状态原样：框内没纸（重复裁同一范围）、
+  裁到藏印（印记被折进叠层底部后裁其位置）、裁光（1×1/1×2）、
+  不连通（裁整行使余纸分片）、非法矩形（越界/倒序/非整数边）；
+- 裁后换折法 + 盖印按剩余纸层：4×4 横折后裁板 (0,0)-(1,0)，再竖折，
+  上排格 2 现存 + 2 已裁；盖印落在最上层现存纸 (c2,r1) B 面、depth=2；
+- 单独撤回末刀：裁后做过的竖折与盖印保留（折痕数、印记数、层位不变），
+  缺口消失、16 层回板；多刀 LIFO（只能先撤末刀）；空裁切撤刀报错；
+- 退折后缺口还在：裁 → 两道折 → 全部退折，缺口仍在原坐标标出；
+- 40 组随机「折/盖/裁/退」混合（固定种子 20261203）：每步 `assert_invariants`
+  （含新不变量：被裁格无印记、余纸非空且连通），逐刀撤完无缺口、
+  逐道退完平铺、印记全保留。
 
-### 2.2 HTTP 端到端：RESULT: PASS
+### 3.2 HTTP 端到端：RESULT: PASS
 
 脚本 [`../scripts/demo_api.py`](../scripts/demo_api.py)（标准库 urllib，带断言），
-分别对 Flask 开发服务器（:8000）与 **gunicorn 同容器命令**（:8001，
-`python -m gunicorn -w 1 --threads 8 -b 0.0.0.0:8001 paperproof.server:app`）
-运行，输出见 [`api_demo_run.txt`](api_demo_run.txt)（:8000 那次）。关键实测：
+对 **gunicorn 同容器命令**（1 worker、8 threads、`paperproof.server:app`、
+`0.0.0.0:8000`）运行，输出见 [`api_demo_run.txt`](api_demo_run.txt)。裁切场景实测：
 
 ```
-[session] 4x4
-[fold] 横缝 k=2 上半向下 -> 板 4x2，各格层数 [2×8]
-[fold] 竖缝 k=2 左半向右 -> 板 2x2，各格层数 [4,4,4,4]
-[stamp] 叠放格(1,1) 盖 ↑ -> 原纸 第 3 行、第 2 列 的 B 面，
-        material_dir=[0,-1]，depth=4
-[undo 1] -> 板 4x2，剩余折痕 1，印记 1 枚
-[undo 2] -> 板 4x4，剩余折痕 0，印记 1 枚
-[unfold] 展开反面：原纸第 3 行第 2 列（B 面），归正后箭头朝『上』 dir=[0,-1]
-[error-case] 非法缝位 -> HTTP 400 中文错误
-[page] GET / -> HTTP 200，试印页内容完整；GET /proof -> 200
-[demo-api] /api/demo 返回 6 帧轨迹
+[stamp] 平铺盖 ↑ -> 原纸第 1 行第 1 列 F 面
+[fold] 横折后板 4x2，板格(1,2) 层数 2、面上无印（印已藏入叠层）
+[cut 藏印] HTTP 400 -> 这一刀会裁到带印记的原纸格（第 1 行第 1 列，
+        含藏在叠层里/背面的印），为保护印迹整刀退回，纸面与折痕保持原样
+[cut 藏印] 整刀退回后状态原样：0 刀、1 印、板仍 4x2
+[cut] 第 1 刀：叠放板列 1~2、行 1~1（板 4×2），裁透框内每层纸，共裁走 4 格原纸
+[cut] 缺口已标出：叠放图 2 格、展开正反面各 4 格；余纸 12 格，坐标照旧
+[cut 空框] HTTP 400 -> 框内没有纸可裁：该范围各格的纸层已被裁走，整刀退回
+[fold 裁后] 竖折后板 2x2，各格现存层数 [2, 2, 4, 4]（上排含被裁层）
+[stamp 裁后] 盖在剩余纸层 -> 原纸第 2 行第 3 列 B 面（该格现存 2 层）
+[undo] 退掉竖折后缺口仍在板 (1,1)-(2,1)，印记 2 枚保留
+[undo-cut] 撤回末刀（第 1 刀）
+[undo-cut] 裁后操作保留：折痕 1 道、印记 2 枚、纸层 16 层
+[undo] 全部展开：板 4x4，余纸 16 格，印记 2 枚
+[cut 裁光] HTTP 400 -> 这一刀会把纸裁光：框内已是全部余纸，整刀退回
+[cut 不连通] HTTP 400 -> 裁切后展开的余纸不能靠格边连成一片（会散成几块），整刀退回
 RESULT: PASS
 ```
 
-该结果与独立手算一致（见 §3）。
+### 3.3 前端交互冒烟（jsdom + 真实 app.js + 真实 Flask）：47/47 PASS
 
-### 2.3 前端交互冒烟（jsdom + 真实 app.js + 真实 Flask）：26/26 PASS
+[`../scripts/frontend_smoke.js`](../scripts/frontend_smoke.js) 输出
+[`frontend_smoke_run.txt`](frontend_smoke_run.txt)。在上一轮 26 项基础上新增 21 项
+裁切交互：裁切模式切换（缝热区关闭/按钮高亮/撤刀禁用态）、两角点选出框、
+确认条范围文案、藏印拒裁（日志原因、计数不变、框选保留、可取消）、
+合法裁切（缺口渲染、余纸计数、裁切记录入列表、撤刀可用）、展开正面缺口、
+裁后换折法（夹层角标随层移动）、撤刀（缺口消失、余纸 16、折痕保留）、
+全部展开复原。
 
-[`../scripts/frontend_smoke.js`](../scripts/frontend_smoke.js) 用 jsdom 加载真实
-`index.html` 与 `app.js`，桥接 fetch 到运行中的服务，模拟：初始渲染热区数量、
-选横缝→折叠条→横折→层数徽标/反面角标、选竖缝→双折 4 个 ×4 徽标、
-点格盖印→计数与红色箭头与操作记录定位文案、两次退折、切反面/正面视图、
-点击「一键演示」并校验最终核对文案与自动切到反面。输出 [`frontend_smoke_run.txt`](frontend_smoke_run.txt)：
+### 3.4 真实 Chromium 浏览器核对：18/18，0 控制台错误
 
-```
-前端冒烟：26/26 通过   （进程退出码 0）
-```
-
-### 2.4 真实 Chromium 浏览器核对：0 控制台错误
-
-沙箱原本没有浏览器与 Docker；我下载了 Chromium for Playwright，
-并用 `apt-get download` 取齐 18+ 个运行库 `.deb` 解包到 `/tmp`
-（含文泉驿正黑 CJK 字体），以真实 headless Chromium 114 跑
-[`/tmp/shot.js`](../scripts/frontend_smoke.js) 同构流程
-（坐标级真实鼠标点击、桌面 1440×1024 与移动 390×844 + `?demo=1`），
-对 gunicorn :8001 最终代码运行结果（[`playwright_run.txt`](playwright_run.txt)）：
-
-```
-initial foldBar.hidden = true
-desktop console/page errors: none
-mobile errors: none
-shot exit=0
-```
+沙箱无浏览器与 Docker；本轮下载 Playwright Chromium headless shell，
+并用 `apt-get download` 取齐 17 个运行库 `.deb` 与文泉驿正黑 CJK 字体解包到
+`/tmp`（`LD_LIBRARY_PATH` 加载，不污染系统）。真实 headless Chromium 159
+跑[` /tmp/brewtest/browser_cut_test.js`](../docs/playwright_run.txt)同构流程：
+**真实鼠标拖框**（pointerdown/move/up 坐标级）、藏印拒裁 toast、合法裁切、
+展开正面缺口、裁后换折法夹层角标、撤刀、移动端 390px 视口。
+输出 [`playwright_run.txt`](playwright_run.txt)：`浏览器核对：18/18 通过，控制台/页面错误：无`。
 
 截图（本目录）：
 
 | 文件 | 状态 |
 | --- | --- |
-| `shot-0-initial-desktop.png` / `shot-0-initial-fullpage.png` | 4×4 初始页全貌（方向选择器、侧栏、记录） |
-| `shot-0b-seam-selected.png` | 点中横缝 k=2：红色高亮缝 + 「上侧 2 行↓/下侧 2 行↑」选择条 |
-| `shot-0c-after-hfold.png` | 横折后 4×2：8 格全反面角标 + ×2 徽标，悬停读数正确 |
-| `shot-1-double-fold-stamped.png` | 双折后 2×2 每格 ×4；(1,1) 最上层盖出红色 ↑ |
-| `shot-2-unfolded-back.png` | **核心核对结果**：反面归正视图，箭头在第 3 行第 2 列、朝上 |
-| `shot-3-unfolded-front.png` | 正面视图 0 枚印记（该印在反面），米白纸面 |
-| `shot-4-grid16.png` | 16×16 = 256 格完整渲染、缝网与正角标 |
-| `shot-5-mobile-demo-end.png` | 390px 移动端 `?demo=1` 自动演示结束，日志含核对结论 |
+| `shot-6-cut-drag-frame.png` | 裁切模式拖框：红色虚线框 + 下刀确认条（列 1~2、行 2~2） |
+| `shot-7-cut-rejected-hidden-stamp.png` | **藏印拒裁**：toast 说明「裁到带印记的原纸格（第 1 行第 1 列，含藏在叠层里/背面的印）」，框选保留、计数 0 |
+| `shot-8-cut-holes-stack.png` | 裁切成功：叠放图 2 格缺口（深色虚线 + 「缺」），侧栏「1 刀已裁 · 余纸 12 格」 |
+| `shot-9-unfolded-front-holes.png` | 展开正面：4 格缺口标「缺」、坐标照旧、第 1 行第 1 列印记完好 |
+| `shot-10-cut-refold-buried.png` | 裁后换折法：竖折后 2×2，被裁层随折移动（上排 ×2 + 夹层角标） |
+| `shot-11-cut-undone.png` | 撤回末刀：缺口消失、全部 ×4、两道折痕保留 |
+| `shot-12-mobile-cutmode.png` | 390px 移动端裁切模式 |
 
-另有 jsdom 导出的关键状态 SVG 快照 `snapshot-1..5-*.svg`（标记结构可直接检查）。
+另有 jsdom 导出的 SVG 快照 `snapshot-6-cut-frame.svg`（框选）、
+`snapshot-7-cut-holes-stack.svg`（叠放缺口）、`snapshot-8-cut-holes-front.svg`
+（展开正面缺口）。
 
-过程中浏览器实测发现并修复了 3 个真实缺陷：
+过程中发现并修正了 2 个测试侧问题（非产品缺陷）：
 
-1. **`[hidden]` 被 `.fold-bar{display:flex}` 覆盖**，折叠选择条在初始页常显、
-   按钮为空褐色块 → 增加全局 `[hidden]{display:none!important}`。
-2. **缝热区在横竖交点重叠**，Playwright 真实点击缝中心时命中上层竖缝热区；
-   且大 strips 依赖 DOM 顺序裁决 → 改为点击坐标经 `getScreenCTM`/viewBox
-   换算后按最近缝（容差 9 单位）裁决，交点按距离择优，无布局环境回退事件目标。
-3. **忙碌态期间 `render()` 把退折按钮置为 disabled 后，`setBusy(false)`
-   未纠正**，真实浏览器拒绝点击「退折一步」（jsdom 手动派发事件测不出）
-   → `setBusy` 结束时按 `can_undo` 直接刷新两个退折按钮的 disabled。
-
-另把格缝虚线层级移到角标/徽标/箭头之下，避免 ×n 徽标被缝穿过；
-补了内联 SVG favicon，消除唯一的 `/favicon.ico` 404 控制台噪声。
-
-## 3. 剧本几何的独立手算核对（4×4，横 k=2 上半下折，竖 k=2 左半右折，(0,0) 盖 ↑）
-
-- 第一道横折后板 4×2。板 `(x=0,y=0)` 栈（自底向上）：
-  `[原(c=0,r=2) F(+1,+1)（静止）, 原(c=0,r=1) B(+1,-1)（r=1 反射到 y'=0，栈倒序后在顶）]`。
-- 第二道竖折把板 x=0,1 两列右翻；目标新板 `(0,0)` 合并静止旧 `(x=2,y=0)` 栈与
-  移动旧 `(x=1,y=0)` 倒序包，最终栈顶 = 移动包倒序后的最上层
-  **原纸 (c=1, r=2) 的反面，符号 (mx,my)=(-1,+1)**。
-- 盖板上方向 `(0,-1)`：材料方向 `P=(mx·0, my·-1)=(0,-1)`，即箭头指向**原纸上边**；
-  印记键 `(c=1,r=2,'B')`（1-based：第 3 行第 2 列、反面）。
-- 两步退折后平铺恢复正面；切反面归正视图（`screen=(-Px,Py)`）得箭头 `(0,-1)` 朝上。
-- 与程序输出、HTTP 脚本断言、Chromium 截图三方一致（见 `shot-2-unfolded-back.png`）。
-
-物理含义正是题目要核对的结论：**四层叠放时在左上角盖的 ↑，展开后位于原纸
-第 3 行第 2 列的反面；把反面按原纸上边朝上归正后，箭头仍然朝向上边。**
+1. jsdom 冒烟对「折后缺口」的期望写错：被裁行折下后与未裁行合并，
+   格子是「1 层现存 + 1 层已裁」而非全缺口——据此为「叠层夹有被裁层」
+   补了右下角虚线角标（`.cut-buried`）与图例，让裁切痕迹在叠放图始终可见。
+2. 浏览器脚本把缝点击放在横竖缝**交点**上，浮点换算使坐标裁决偏向竖缝；
+   改为点击缝的非交点位置（与上一轮 Playwright 脚本做法一致）。
 
 ## 4. Docker Compose 状态（如实说明）
 
-- `docker-compose.yml` / `Dockerfile` 已写好并用 PyYAML 解析通过
-  （服务 `paperproof`，端口 `8000:8000`，构建上下文 `.`，健康检查 `/api/health`）。
 - 本沙箱内**没有 docker / podman / nerdctl 二进制，也没有 `/var/run/docker.sock`**，
   因此无法在此实际执行 `docker compose up --build`；未伪造该结果。
-- 已在本机用与 Dockerfile `CMD` 等价的 gunicorn 命令（1 worker、8 threads、
-  `paperproof.server:app`、`0.0.0.0:8000/8001`）启动并通过全部 HTTP + 浏览器验证；
-  `requirements.txt` 锁定 `Flask==3.1.3`（本机实测版本）与 `gunicorn==23.0.0`。
-  在具备 Docker 的环境执行 `docker compose up --build` 即可复现
-  `http://localhost:8000` 试印页。
+- `Dockerfile` / `docker-compose.yml` 本轮无需改动：裁切功能全部在
+  `paperproof` 包内（引擎 + Flask 路由 + 静态资源），容器启动命令不变。
+- 已用与 Dockerfile `CMD` 等价的 gunicorn 命令（1 worker、8 threads、
+  `paperproof.server:app`、`0.0.0.0:8000`）启动并通过全部 HTTP + jsdom +
+  真实 Chromium 验证。在具备 Docker 的环境执行 `docker compose up --build`
+  即可复现 `http://localhost:8000` 试印页。
 
-## 5. 未完成项 / 已知限制
+## 5. 上一轮结论复核
 
-1. 未在本沙箱真正运行 `docker compose`（缺容器运行时）；Compose 文件仅做了
-   语法/配置校验，容器内构建与启动需在有 Docker 的环境确认（命令与 gunicorn
-   实测路径一致，风险低）。
-2. 会话与折痕/印记只存进程内存，Compose 固定 1 worker；服务重启或多副本不保留。
-3. 方向支持八方向符号箭头，不支持任意角度/自定义图形/多色印章；同一格面可多枚叠印。
-4. 折叠限定为当前板的整行/整列格缝、整侧矩形 180° 翻面（覆盖题目描述的全部操作，
-   含不等分折法的搭接/外伸）；不支持斜折或局部自由折。
-5. 前端自动化依赖 jsdom/Playwright（验证用，不在运行时依赖中）；
+上一轮（折叠/盖印/退折）全部测试在本轮代码上回归通过：28 项引擎单测含原有
+15 项、47 项前端冒烟含原有 26 项、HTTP 端到端原有段落（多层盖印、逐道展开、
+正反面定位朝向、非法缝位 400、`/api/demo` 6 帧）全部 PASS。
+剧本几何的独立手算核对结论不变，见 git 历史中上一版 VERIFICATION.md。
+
+## 6. 未完成项 / 已知限制
+
+1. 未在本沙箱真正运行 `docker compose`（缺容器运行时）；Compose 文件沿用
+   上一轮校验过的配置，容器内构建与启动需在有 Docker 的环境确认
+   （命令与 gunicorn 实测路径一致，风险低）。
+2. 会话与折痕/印记/裁切记录只存进程内存，Compose 固定 1 worker；
+   服务重启或多副本不保留。
+3. 裁切限定为沿格缝的轴对齐矩形、裁透框内全部现存纸层；不支持斜线/异形刀模、
+   不支持只裁部分层。撤刀按 LIFO 逐刀撤回（末刀优先），无重做。
+4. 方向支持八方向符号箭头，不支持任意角度/自定义图形/多色印章。
+5. 折叠限定为当前板的整行/整列格缝、整侧矩形 180° 翻面；不支持斜折或局部自由折。
+6. 前端自动化依赖 jsdom/Playwright（验证用，不在运行时依赖中）；
    运行时前端零依赖、无 CDN，容器镜像只装 Python 依赖。

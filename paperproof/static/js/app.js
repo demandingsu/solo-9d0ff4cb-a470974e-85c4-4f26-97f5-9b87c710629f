@@ -13,7 +13,11 @@
 
   var S = null;           // 服务端 state payload
   var sid = null;
-  var ui = { view: "stack", dir: [0, -1], seam: null, busy: false };
+  var ui = {
+    view: "stack", dir: [0, -1], seam: null, busy: false,
+    cutMode: false, cutAnchor: null, cutHover: null, cutRect: null,
+    dragging: false, dragMoved: false, swallowClick: false
+  };
   var toastTimer = null;
 
   var svg = document.getElementById("boardSvg");
@@ -24,6 +28,9 @@
   var foldSeamDesc = document.getElementById("foldSeamDesc");
   var foldChoiceA = document.getElementById("foldChoiceA");
   var foldChoiceB = document.getElementById("foldChoiceB");
+  var cutBar = document.getElementById("cutBar");
+  var cutBarTitle = document.getElementById("cutBarTitle");
+  var cutBarDesc = document.getElementById("cutBarDesc");
   var hoverReadout = document.getElementById("hoverReadout");
   var historyList = document.getElementById("historyList");
   var logList = document.getElementById("logList");
@@ -31,6 +38,11 @@
   var btnUndo = document.getElementById("btnUndo");
   var btnUnfoldAll = document.getElementById("btnUnfoldAll");
   var btnDemo = document.getElementById("btnDemo");
+  var btnCutMode = document.getElementById("btnCutMode");
+  var btnUndoCut = document.getElementById("btnUndoCut");
+  var cutCount = document.getElementById("cutCount");
+  var remainCells = document.getElementById("remainCells");
+  var cutList = document.getElementById("cutList");
   var toastEl = document.getElementById("toast");
   var connDot = document.getElementById("connDot");
   var connText = document.getElementById("connText");
@@ -84,7 +96,20 @@
     if (S) {
       btnUndo.disabled = !S.can_undo || b;
       btnUnfoldAll.disabled = !S.can_undo || b;
+      btnUndoCut.disabled = !S.can_undo_cut || b;
     }
+  }
+
+  function normRect(a, b) {
+    return {
+      x0: Math.min(a.x, b.x), y0: Math.min(a.y, b.y),
+      x1: Math.max(a.x, b.x), y1: Math.max(a.y, b.y)
+    };
+  }
+
+  function clearCutSelection() {
+    ui.cutAnchor = null; ui.cutHover = null; ui.cutRect = null;
+    ui.dragging = false; ui.dragMoved = false;
   }
 
   function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -149,12 +174,16 @@
     svg.classList.toggle("demo-busy", ui.busy);
 
     var html = [];
-    // 1) 格面
+    // 1) 格面（缺口格画成裁走状态）
     b.cells.forEach(function (cell) {
       var x = cell.x * CELL, y = cell.y * CELL;
-      var fill = cell.top.face === "F" ? "#fffdf3" : "#e9f0fb";
-      html.push('<rect x="' + x + '" y="' + y + '" width="' + CELL + '" height="' + CELL +
-        '" fill="' + fill + '" stroke="#cbbf9e" stroke-width="1.2"/>');
+      if (cell.gone) {
+        html.push('<rect class="cut-hole" x="' + x + '" y="' + y + '" width="' + CELL + '" height="' + CELL + '"/>');
+      } else {
+        var fill = cell.top.face === "F" ? "#fffdf3" : "#e9f0fb";
+        html.push('<rect x="' + x + '" y="' + y + '" width="' + CELL + '" height="' + CELL +
+          '" fill="' + fill + '" stroke="#cbbf9e" stroke-width="1.2"/>');
+      }
     });
     // 外框
     html.push('<rect x="0.6" y="0.6" width="' + (W * CELL - 1.2) + '" height="' + (H * CELL - 1.2) +
@@ -179,39 +208,71 @@
         '" stroke-dasharray="11 7" pointer-events="none"/>');
     }
 
-    // 3) 内容：面别角标、层数徽标、箭头（压在格缝之上）
+    // 3) 内容：缺口标记、面别角标、层数徽标、箭头（压在格缝之上）
     b.cells.forEach(function (cell) {
       var cx = cell.x * CELL + CELL / 2, cy = cell.y * CELL + CELL / 2;
+      if (cell.gone) {
+        html.push('<text class="cut-hole-mark" x="' + cx + '" y="' + cy + '">缺</text>');
+        return;
+      }
       html.push(faceChip(cell.x * CELL, cell.y * CELL, cell.top.face, CELL));
       html.push(depthBadge(cell.x * CELL, cell.y * CELL, cell.depth, CELL));
       html.push(arrowSVG(cell.arrows, cx, cy, CELL));
+      if (cell.cut_depth > 0) {
+        // 叠层中夹有被裁走的层：右下角虚线角标提示
+        html.push('<rect class="cut-buried" x="' + (cell.x * CELL + CELL - 17) + '" y="' +
+          (cell.y * CELL + CELL - 17) + '" width="12" height="12"/>');
+      }
     });
 
-    // 4) 格子点击层
+    // 4) 裁切框选预览（选框 / 起点角标）
+    if (ui.cutMode) {
+      var sel = ui.cutRect || (ui.cutAnchor && ui.cutHover ? normRect(ui.cutAnchor, ui.cutHover) : null);
+      if (sel) {
+        html.push('<rect class="cut-select" x="' + (sel.x0 * CELL + 2) + '" y="' + (sel.y0 * CELL + 2) +
+          '" width="' + ((sel.x1 - sel.x0 + 1) * CELL - 4) + '" height="' + ((sel.y1 - sel.y0 + 1) * CELL - 4) + '"/>');
+      }
+      if (ui.cutAnchor && !ui.cutRect) {
+        html.push('<rect class="cut-anchor" x="' + (ui.cutAnchor.x * CELL + 5) + '" y="' + (ui.cutAnchor.y * CELL + 5) +
+          '" width="' + (CELL - 10) + '" height="' + (CELL - 10) + '"/>');
+      }
+    }
+
+    // 5) 格子点击层
     b.cells.forEach(function (cell) {
       html.push('<rect class="cell-hit" data-kind="cell" data-x="' + cell.x + '" data-y="' + cell.y +
         '" x="' + cell.x * CELL + '" y="' + cell.y * CELL + '" width="' + CELL + '" height="' + CELL +
         '" fill="transparent" pointer-events="all"/>');
     });
 
-    // 5) 格缝热区（最上层，压住边界；实际动作由坐标换算裁决，交点不会误选）
-    for (var kh = 1; kh < H; kh++) {
-      html.push('<rect class="seam-hit" data-kind="seam" data-axis="h" data-k="' + kh +
-        '" x="0" y="' + (kh * CELL - 9) + '" width="' + W * CELL + '" height="18" fill="transparent" pointer-events="all"/>');
-    }
-    for (var kv = 1; kv < W; kv++) {
-      html.push('<rect class="seam-hit" data-kind="seam" data-axis="v" data-k="' + kv +
-        '" x="' + (kv * CELL - 9) + '" y="0" width="18" height="' + H * CELL + '" fill="transparent" pointer-events="all"/>');
+    // 6) 格缝热区（裁切模式下不挂热区，避免与框选冲突）
+    if (!ui.cutMode) {
+      for (var kh = 1; kh < H; kh++) {
+        html.push('<rect class="seam-hit" data-kind="seam" data-axis="h" data-k="' + kh +
+          '" x="0" y="' + (kh * CELL - 9) + '" width="' + W * CELL + '" height="18" fill="transparent" pointer-events="all"/>');
+      }
+      for (var kv = 1; kv < W; kv++) {
+        html.push('<rect class="seam-hit" data-kind="seam" data-axis="v" data-k="' + kv +
+          '" x="' + (kv * CELL - 9) + '" y="0" width="18" height="' + H * CELL + '" fill="transparent" pointer-events="all"/>');
+      }
     }
 
     svg.innerHTML = html.join("");
 
     var totalLayers = b.cells.reduce(function (n, c) { return n + c.depth; }, 0);
     var maxDepth = b.cells.reduce(function (m, c) { return Math.max(m, c.depth); }, 1);
-    stageMeta.innerHTML = "叠放板 <b>" + W + "×" + H + "</b> 格 · 纸层总数 " + totalLayers +
-      " · 最多 <b>" + maxDepth + "</b> 层 · 已折 <b>" + S.fold_count + "</b> 道";
-    viewCaption.innerHTML = "操作方式：点击<b>琥珀色虚线格缝</b>选缝并选择翻侧；选定箭头方向后点击任意格盖印。" +
-      "当前画面就是折叠后的叠放视角，<b>只显示每格最上层朝上一面</b>的印记。";
+    var holes = b.cells.reduce(function (n, c) { return n + (c.gone ? 1 : 0); }, 0);
+    stageMeta.innerHTML = "叠放板 <b>" + W + "×" + H + "</b> 格 · 现存纸层 " + totalLayers +
+      " · 最多 <b>" + maxDepth + "</b> 层 · 已折 <b>" + S.fold_count + "</b> 道" +
+      (holes ? " · 缺口 <b>" + holes + "</b> 格" : "");
+    if (ui.cutMode) {
+      viewCaption.innerHTML = "裁切模式：<b>拖框</b>（或先后点击两个对角格）框一个沿格缝的矩形，" +
+        "再在上方确认条<b>下刀</b>。裁透框内每层纸；框内没纸、裁到带印的格子、裁光或余纸不连通都会整刀退回。";
+    } else {
+      viewCaption.innerHTML = "操作方式：点击<b>琥珀色虚线格缝</b>选缝并选择翻侧；选定箭头方向后点击任意格盖印；" +
+        "或点右侧「✂ 框选裁切」进入裁切。" +
+        "当前画面就是折叠后的叠放视角，<b>只显示每格最上层朝上一面</b>的印记。";
+    }
   }
 
   // ------------------------------------------------------------- render: unfolded
@@ -243,9 +304,14 @@
 
     data.cells.forEach(function (cell) {
       var x = ox + cell.c * CELL, y = oy + cell.r * CELL;
-      html.push('<rect x="' + x + '" y="' + y + '" width="' + CELL + '" height="' + CELL +
-        '" fill="' + fill + '" stroke="#cbbf9e" stroke-width="1.2"/>');
-      html.push(arrowSVG(cell.arrows, x + CELL / 2, y + CELL / 2, CELL));
+      if (cell.cut) {
+        html.push('<rect class="cut-hole" x="' + x + '" y="' + y + '" width="' + CELL + '" height="' + CELL + '"/>');
+        html.push('<text class="cut-hole-mark" x="' + (x + CELL / 2) + '" y="' + (y + CELL / 2) + '">缺</text>');
+      } else {
+        html.push('<rect x="' + x + '" y="' + y + '" width="' + CELL + '" height="' + CELL +
+          '" fill="' + fill + '" stroke="#cbbf9e" stroke-width="1.2"/>');
+        html.push(arrowSVG(cell.arrows, x + CELL / 2, y + CELL / 2, CELL));
+      }
       html.push('<rect class="uf-cell-hit" data-kind="ufcell" data-c="' + cell.c + '" data-r="' + cell.r +
         '" x="' + x + '" y="' + y + '" width="' + CELL + '" height="' + CELL +
         '" fill="transparent" pointer-events="all"/>');
@@ -256,25 +322,35 @@
     svg.innerHTML = html.join("");
 
     var arrowTotal = data.cells.reduce(function (n, c2) { return n + c2.arrows.length; }, 0);
+    var cutTotal = data.cells.reduce(function (n, c2) { return n + (c2.cut ? 1 : 0); }, 0);
+    var cutNote = cutTotal ? " · 缺口 <b>" + cutTotal + "</b> 格" : "";
     if (view === "front") {
-      stageMeta.innerHTML = "展开 · <b>正面</b> " + R + "×" + C + " · 原纸上边朝上 · 正面印记 <b>" + arrowTotal + "</b> 枚";
+      stageMeta.innerHTML = "展开 · <b>正面</b> " + R + "×" + C + " · 原纸上边朝上 · 正面印记 <b>" + arrowTotal + "</b> 枚" + cutNote;
       viewCaption.innerHTML = "这是把纸<b>完全展开后正面</b>的核对视图：原纸第 1 行一侧始终在画面上方，" +
-        "箭头方向即它在原纸正面的方向。折痕状态不会被改变，切回『叠放操作视图』可继续折/盖。";
+        "箭头方向即它在原纸正面的方向；深色虚线格是被裁走的<b>缺口</b>。折痕状态不会被改变，切回『叠放操作视图』可继续折/盖/裁。";
     } else {
-      stageMeta.innerHTML = "展开 · <b>反面</b> " + R + "×" + C + " · 原纸上边朝上（左右已归正）· 反面印记 <b>" + arrowTotal + "</b> 枚";
+      stageMeta.innerHTML = "展开 · <b>反面</b> " + R + "×" + C + " · 原纸上边朝上（左右已归正）· 反面印记 <b>" + arrowTotal + "</b> 枚" + cutNote;
       viewCaption.innerHTML = "这是把纸<b>完全展开后从反面看</b>的核对视图：已按要求让<b>原纸上边仍朝上</b>，" +
-        "因此原纸左右与正面视图镜像；盖在被翻到上方的反面的箭头在这里定位与判向。";
+        "因此原纸左右与正面视图镜像；深色虚线格是被裁走的<b>缺口</b>，盖在被翻到上方的反面的箭头在这里定位与判向。";
     }
   }
 
   function render() {
     if (!S) return;
     markCount.textContent = S.mark_count;
+    cutCount.textContent = S.cut_count;
+    remainCells.textContent = S.remaining_cells;
     btnUndo.disabled = !S.can_undo || ui.busy;
     btnUnfoldAll.disabled = !S.can_undo || ui.busy;
+    btnUndoCut.disabled = !S.can_undo_cut || ui.busy;
+    btnCutMode.classList.toggle("is-active", ui.cutMode);
+    btnCutMode.textContent = ui.cutMode ? "✂ 退出裁切框选" : "✂ 框选裁切";
+    document.body.classList.toggle("cut-mode", ui.cutMode);
     syncViewTabs();
     renderHistory();
     renderFoldBar();
+    renderCutBar();
+    renderCutList();
     if (ui.view === "stack") renderStack();
     else renderUnfolded(ui.view);
   }
@@ -335,6 +411,46 @@
     }
   }
 
+  function renderCutBar() {
+    if (!ui.cutRect || ui.view !== "stack" || !S) {
+      cutBar.hidden = true;
+      return;
+    }
+    var r = ui.cutRect;
+    cutBar.hidden = false;
+    var w = r.x1 - r.x0 + 1, h = r.y1 - r.y0 + 1;
+    cutBarTitle.textContent = "已框选：叠放板列 " + (r.x0 + 1) + "~" + (r.x1 + 1) +
+      "、行 " + (r.y0 + 1) + "~" + (r.y1 + 1) + "（" + w + "×" + h + " 格）";
+    var layers = 0, paperCells = 0;
+    S.board.cells.forEach(function (c) {
+      if (c.x >= r.x0 && c.x <= r.x1 && c.y >= r.y0 && c.y <= r.y1) {
+        layers += c.depth;
+        if (c.depth > 0) paperCells += 1;
+      }
+    });
+    cutBarDesc.textContent = "框内有纸 " + paperCells + " 格、共 " + layers +
+      " 层；下刀将裁透框内每层纸。伤印 / 裁光 / 余纸不连通都会整刀退回，纸面与折痕保持原样。";
+  }
+
+  function renderCutList() {
+    if (!S.cuts.length) {
+      cutList.innerHTML = '<li class="empty">还没有裁切。框选下刀后，缺口会标在叠放图与展开正反面。</li>';
+      return;
+    }
+    var maxSeq = S.cuts.reduce(function (m, c) { return Math.max(m, c.seq); }, 0);
+    var reversed = S.cuts.slice().reverse();
+    cutList.innerHTML = reversed.map(function (rec) {
+      return '<li class="cut-item' + (rec.seq === maxSeq ? " latest" : "") + '">' +
+        '<span class="hist-seq cut-seq">' + rec.seq + "</span>" +
+        '<div class="hist-body"><div class="hist-label cut-label"></div>' +
+        '<div class="hist-meta">裁走 ' + rec.cells.length + " 格原纸 · 下刀时板 " +
+        rec.board[0] + "×" + rec.board[1] + "</div></div></li>";
+    }).join("");
+    cutList.querySelectorAll(".cut-label").forEach(function (el, i) {
+      el.textContent = reversed[i].label;
+    });
+  }
+
   function syncDirButtons() {
     var key = ui.dir[0] + "," + ui.dir[1];
     document.querySelectorAll(".dir-btn").forEach(function (btn) {
@@ -347,6 +463,7 @@
     setBusy(true);
     api("/api/session", { rows: rows, cols: cols }).then(function (d) {
       sid = d.sid; S = d.state; ui.seam = null; ui.view = "stack";
+      ui.cutMode = false; clearCutSelection();
       document.getElementById("inpRows").value = rows;
       document.getElementById("inpCols").value = cols;
       setConn("ok", "Flask 已连接 · 会话 " + sid.slice(0, 8));
@@ -415,6 +532,62 @@
       .then(function () { setBusy(false); });
   }
 
+  // ------------------------------------------------------------- cut actions
+  function toggleCutMode() {
+    ui.cutMode = !ui.cutMode;
+    clearCutSelection();
+    ui.seam = null;
+    if (ui.cutMode && ui.view !== "stack") ui.view = "stack";
+    render();
+    addLog(ui.cutMode
+      ? "进入框选裁切：在叠放图上拖框，或先后点击两个对角格。"
+      : "退出框选裁切。", "");
+  }
+
+  function cutCellPicked(cell) {
+    if (!ui.cutAnchor || ui.cutRect) {
+      ui.cutAnchor = cell; ui.cutHover = cell; ui.cutRect = null;
+      addLog("裁切框起点：叠放格 (" + (cell.x + 1) + "," + (cell.y + 1) + ")，再点击对角格。", "");
+    } else {
+      ui.cutRect = normRect(ui.cutAnchor, cell);
+      ui.cutHover = cell;
+      addLog("裁切框已定：列 " + (ui.cutRect.x0 + 1) + "~" + (ui.cutRect.x1 + 1) +
+        "、行 " + (ui.cutRect.y0 + 1) + "~" + (ui.cutRect.y1 + 1) + "，可在上方确认条下刀。", "");
+    }
+    render();
+  }
+
+  function doCut() {
+    if (!ui.cutRect || ui.busy) return;
+    var r = ui.cutRect;
+    setBusy(true);
+    api("/api/cut", { sid: sid, x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 }).then(function (d) {
+      S = d.state;
+      clearCutSelection();
+      addLog(d.cut.label + "；缺口已标在叠放图与展开正反面，网格坐标不变。", "cut");
+      render();
+      showToast("已裁切：" + d.cut.cells.length + " 格原纸");
+    }).catch(function (err) {
+      showToast(err.message, true);
+      addLog("裁切整刀退回：" + err.message, "error");
+      render();  // 框选保留，便于调整后重新下刀
+    }).then(function () { setBusy(false); });
+  }
+
+  function doUndoCut() {
+    if (ui.busy) return;
+    setBusy(true);
+    api("/api/undo-cut", { sid: sid }).then(function (d) {
+      S = d.state;
+      addLog("已单独撤回末刀（" + d.undone_cut.label + "）；裁后做过的翻折、退折和盖印都保留。", "cut");
+      render();
+      showToast("已撤回末刀");
+    }).catch(function (err) {
+      showToast(err.message, true);
+      addLog("撤刀失败：" + err.message, "error");
+    }).then(function () { setBusy(false); });
+  }
+
   // ------------------------------------------------------------- demo
   async function runDemo() {
     if (ui.busy) return;
@@ -423,7 +596,9 @@
       addLog("── 一键演示开始：4×4 多层纸盖印 + 逐步展开 ──", "demo");
       var d = await api("/api/session", { rows: 4, cols: 4 });
       sid = d.sid; S = d.state;
-      ui.view = "stack"; ui.seam = null; ui.dir = [0, -1]; syncDirButtons();
+      ui.view = "stack"; ui.seam = null; ui.dir = [0, -1];
+      ui.cutMode = false; clearCutSelection();
+      syncDirButtons();
       document.getElementById("inpRows").value = 4;
       document.getElementById("inpCols").value = 4;
       setConn("ok", "Flask 已连接 · 演示会话 " + sid.slice(0, 8));
@@ -525,6 +700,14 @@
   });
   document.getElementById("btnClearMarks").addEventListener("click", clearMarks);
   btnDemo.addEventListener("click", runDemo);
+  btnCutMode.addEventListener("click", toggleCutMode);
+  btnUndoCut.addEventListener("click", doUndoCut);
+  document.getElementById("btnCutConfirm").addEventListener("click", doCut);
+  document.getElementById("btnCutCancel").addEventListener("click", function () {
+    clearCutSelection();
+    render();
+    addLog("已取消本次裁切框选。", "");
+  });
   document.getElementById("foldCancel").addEventListener("click", function () {
     ui.seam = null; render();
   });
@@ -578,8 +761,28 @@
     addLog("选中" + (seam.axis === "h" ? "横" : "竖") + "格缝第 " + seam.k + " 道，请选择翻侧。", "");
   }
 
+  // 事件 → 板格坐标：优先坐标换算，无布局环境退回事件目标上的 data-kind="cell"
+  function cellFromEvent(e) {
+    var p = eventToBoard(e);
+    if (p && isFinite(p.x) && isFinite(p.y)) {
+      var cx = Math.floor(p.x / CELL), cy = Math.floor(p.y / CELL);
+      if (cx >= 0 && cx < S.board.w && cy >= 0 && cy < S.board.h) return { x: cx, y: cy };
+      return null;
+    }
+    var el = e.target && e.target.closest ? e.target.closest('[data-kind="cell"]') : null;
+    if (el) return { x: Number(el.dataset.x), y: Number(el.dataset.y) };
+    return null;
+  }
+
   svg.addEventListener("click", function (e) {
     if (ui.view !== "stack" || !S || ui.busy) return;
+    if (ui.cutMode) {
+      // 拖拽结束的 pointerup 会紧跟一个 click，吞掉以免误当成重新选角
+      if (ui.swallowClick) { ui.swallowClick = false; return; }
+      var cell = cellFromEvent(e);
+      if (cell) cutCellPicked(cell);
+      return;
+    }
     var p = eventToBoard(e);
     if (p && isFinite(p.x) && isFinite(p.y)) {
       var seam = pickSeam(p);
@@ -600,6 +803,37 @@
     }
   });
 
+  // 裁切拖拽框选：pointerdown 记起点，移动预览，pointerup 成框；
+  // 未拖动的点击交给 click 处理器做「两角点选」。
+  svg.addEventListener("pointerdown", function (e) {
+    if (!ui.cutMode || ui.view !== "stack" || !S || ui.busy) return;
+    var cell = cellFromEvent(e);
+    if (!cell) return;
+    ui.dragging = true; ui.dragMoved = false;
+    ui.cutAnchor = cell; ui.cutHover = cell; ui.cutRect = null;
+  });
+  svg.addEventListener("pointermove", function (e) {
+    if (!ui.dragging || !ui.cutMode) return;
+    var cell = cellFromEvent(e);
+    if (!cell) return;
+    if (!ui.cutHover || cell.x !== ui.cutHover.x || cell.y !== ui.cutHover.y) {
+      ui.cutHover = cell;
+      ui.dragMoved = true;
+      render();
+    }
+  });
+  svg.addEventListener("pointerup", function () {
+    if (!ui.dragging) return;
+    ui.dragging = false;
+    if (ui.dragMoved && ui.cutAnchor && ui.cutHover) {
+      ui.cutRect = normRect(ui.cutAnchor, ui.cutHover);
+      ui.swallowClick = true;
+      addLog("拖框已定：列 " + (ui.cutRect.x0 + 1) + "~" + (ui.cutRect.x1 + 1) +
+        "、行 " + (ui.cutRect.y0 + 1) + "~" + (ui.cutRect.y1 + 1) + "，可在上方确认条下刀。", "");
+      render();
+    }
+  });
+
   svg.addEventListener("pointerover", function (e) {
     var el = e.target.closest ? e.target.closest("[data-kind]") : null;
     if (!el) return;
@@ -609,9 +843,13 @@
     } else if (el.dataset.kind === "cell" && S) {
       var x = Number(el.dataset.x), y = Number(el.dataset.y);
       var cell = S.board.cells.filter(function (c) { return c.x === x && c.y === y; })[0];
-      if (cell) {
-        hoverReadout.textContent = "叠放格 (" + (x + 1) + "," + (y + 1) + ")：" + cell.depth +
-          " 层；最上层 = 原纸第 " + (cell.top.r + 1) + " 行第 " + (cell.top.c + 1) + " 列 · " +
+      if (cell && cell.gone) {
+        hoverReadout.textContent = "叠放格 (" + (x + 1) + "," + (y + 1) + ")：缺口——该格纸层已被裁走" +
+          (cell.cut_depth ? "（裁走 " + cell.cut_depth + " 层）" : "") + "；坐标位置保留。";
+      } else if (cell) {
+        hoverReadout.textContent = "叠放格 (" + (x + 1) + "," + (y + 1) + ")：现存 " + cell.depth +
+          " 层" + (cell.cut_depth ? "（另有 " + cell.cut_depth + " 层已被裁走）" : "") +
+          "；最上层 = 原纸第 " + (cell.top.r + 1) + " 行第 " + (cell.top.c + 1) + " 列 · " +
           (cell.top.face === "F" ? "正面朝上" : "反面朝上") + "；可见箭头 " + cell.arrows.length + " 枚。";
       }
     } else if (el.dataset.kind === "ufcell" && S) {
@@ -619,8 +857,13 @@
       var view = ui.view;
       var data = S.unfolded[view];
       var uc = data.cells.filter(function (cc) { return cc.c === c && cc.r === r; })[0];
-      hoverReadout.textContent = "展开" + (view === "front" ? "正面" : "反面") + "格（第 " + (r + 1) +
-        " 行、第 " + (c + 1) + " 列）：印记 " + (uc ? uc.arrows.length : 0) + " 枚。";
+      if (uc && uc.cut) {
+        hoverReadout.textContent = "展开" + (view === "front" ? "正面" : "反面") + "格（第 " + (r + 1) +
+          " 行、第 " + (c + 1) + " 列）：缺口——此格原纸已被裁走。";
+      } else {
+        hoverReadout.textContent = "展开" + (view === "front" ? "正面" : "反面") + "格（第 " + (r + 1) +
+          " 行、第 " + (c + 1) + " 列）：印记 " + (uc ? uc.arrows.length : 0) + " 枚。";
+      }
     }
   });
 

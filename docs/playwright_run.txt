@@ -1,3 +1,21 @@
-initial foldBar.hidden = true
-desktop console/page errors: none
-mobile errors: none
+PASS  页面加载并连上 Flask
+PASS  平铺盖印 1 枚
+PASS  横折后板 4×2（印已藏入叠层）
+PASS  拖框后出现下刀确认条
+PASS  会伤到藏印的裁切被整刀退回并说明原因
+PASS  拒裁原因弹出 toast
+PASS  拒裁后裁切计数仍为 0
+PASS  拖框裁切成功
+PASS  叠放图标出 2 格缺口  :: 2
+PASS  展开正面标出 4 格缺口  :: 4
+PASS  裁后换折法成功（板 2×2）
+PASS  被裁层随折移动（夹层角标）  :: 2
+PASS  撤刀后缺口消失
+PASS  撤刀后余纸 16 格
+PASS  撤刀后裁后折痕保留（退折可用）
+PASS  全部展开回 4×4
+PASS  印记仍保留
+PASS  移动端可进入裁切模式
+
+浏览器核对：18/18 通过
+控制台/页面错误：无
